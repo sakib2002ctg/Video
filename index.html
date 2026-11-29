@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ASCII Reel Studio — Instagram Video Maker</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="stage-wrap">
+    <canvas id="ascii-canvas"></canvas>
+
+    <!-- Non-recorded Instagram Reels Safe-Zone Preview Guide -->
+    <div id="ig-safe-overlay" class="hidden" aria-hidden="true">
+      <div class="ig-top-bar">Reels</div>
+      <div class="ig-right-stack">
+        <div class="ig-icon-pill">&#9825;</div>
+        <div class="ig-icon-pill">&#128172;</div>
+        <div class="ig-icon-pill">&#10148;</div>
+        <div class="ig-icon-pill">&#8942;</div>
+      </div>
+      <div class="ig-bottom-bar">
+        <div class="ig-user-row">@yourhandle &bull; Follow</div>
+        <div class="ig-cap-line">Instagram caption &amp; audio area (kept clear)</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Friendly Welcome Screen -->
+  <div id="landing">
+    <div class="hero-card">
+      <div class="hero-badge">Instagram Reel Studio &bull; 1080&times;1920</div>
+      <h1>Create Viral ASCII Portrait Reels</h1>
+      <p class="hero-sub">
+        Auto code-typing intro, beat-drop glitch &amp; zoom transitions, AI background removal, multi-photo morphing, and 1080p 9:16 export with music.
+      </p>
+      <div class="btn-row">
+        <button id="landing-upload" class="primary lg" type="button">Upload Portrait(s)</button>
+        <button id="landing-demo" class="lg" type="button">Try Demo</button>
+        <button id="landing-webcam" class="lg" type="button">Live Webcam</button>
+      </div>
+      <div id="status">
+        Drop or paste (Ctrl+V) JPG/PNG photos &amp; an MP3 track anywhere on this screen.
+      </div>
+    </div>
+  </div>
+
+  <!-- Top-Left Live Recording Indicator (outside canvas, never in video) -->
+  <button id="rec-badge" type="button" title="Click to stop and save video">
+    <span class="rec-dot"></span>
+    <span id="rec-timer">REC 00:00</span>
+    <span class="rec-stop-pill">Stop</span>
+  </button>
+
+  <!-- Top-Right Panel Toggle -->
+  <button id="panel-toggle" type="button" aria-label="Toggle Studio Controls">
+    <span class="icon">&#9881;</span> Studio <kbd>H</kbd>
+  </button>
+
+  <!-- Quick Action Dock (Desktop + Mobile, hidden during recording) -->
+  <div id="quick-dock" class="hidden">
+    <button id="dock-upload" type="button" title="Add Portrait(s) (U)">+ Photo</button>
+    <button id="dock-preview" type="button" title="Preview Full Reel Sequence (R)">&#9654; Preview Reel</button>
+    <button id="dock-morph" type="button" title="Morph to Next Photo (N)">&#10024; Morph</button>
+    <button id="dock-export" class="primary" type="button" title="Export Complete Instagram Reel">&#9679; Export Reel</button>
+    <button id="dock-controls" type="button" title="Open Studio Panel (H)">Studio</button>
+  </div>
+
+  <!-- Tabbed Glass Studio Sidebar -->
+  <aside id="panel" class="collapsed">
+    <div class="panel-header">
+      <span class="panel-title">ASCII Reel Studio</span>
+      <button id="panel-close" class="icon-btn" type="button" aria-label="Close">&times;</button>
+    </div>
+
+    <div class="tab-bar" role="tablist">
+      <button class="tab-btn active" data-tab="reel" type="button">Reel</button>
+      <button class="tab-btn" data-tab="style" type="button">Style</button>
+      <button class="tab-btn" data-tab="media" type="button">Media</button>
+    </div>
+
+    <!-- TAB 1: REEL DIRECTOR & EXPORT -->
+    <div class="tab-pane active" data-pane="reel">
+      <div class="section">
+        <div class="section-title">Instagram Reel Export (1080&times;1920)</div>
+        <div class="grid-2">
+          <button id="rec-auto-btn" class="primary" type="button">&#9679; Export Reel</button>
+          <button id="preview-reel-btn" type="button">&#9654; Preview</button>
+        </div>
+        <div class="grid-2">
+          <button id="rec-btn" type="button">Manual Rec (V)</button>
+          <button id="save-png-btn" type="button">Save HD PNG</button>
+        </div>
+        <div class="hint">
+          <b>Export Reel</b> hides all UI, plays Intro &rarr; Transition &rarr; Reveal &rarr; Morphs with your audio, and downloads a crisp 60 FPS 9:16 video.
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Intro &amp; Cut Transition</div>
+        <select id="intro-style">
+          <option value="vscode">VS Code Typing Intro (Viral 2AM Style)</option>
+          <option value="terminal">Terminal Boot Sequence</option>
+          <option value="none">No Intro (Direct to Portrait)</option>
+        </select>
+        <div class="slider-row">
+          <div class="slider-label"><span>Intro Length (Beat Drop At)</span><span id="val-intro">3.2s</span></div>
+          <input id="sl-intro" type="range" min="1.5" max="5.0" step="0.1" value="3.2" />
+        </div>
+        <select id="cut-fx">
+          <option value="glitch">Transition: Glitch Flash + Zoom</option>
+          <option value="zoom">Transition: Beat Zoom Punch</option>
+          <option value="flash">Transition: Bright Exposure Flash</option>
+          <option value="clean">Transition: Clean Hard Cut</option>
+        </select>
+      </div>
+
+      <div class="section">
+        <div class="section-title">On-Video Reel Captions</div>
+        <label class="toggle-row">
+          <span>Show Captions in Video</span>
+          <input id="chk-captions" type="checkbox" checked />
+        </label>
+        <input id="hook-text" type="text" value="My brain at 2am — let's do something unnecessary.." placeholder="Intro hook text..." />
+        <input id="reveal-text" type="text" value="And somehow it turned interesting.." placeholder="Reveal caption text..." />
+        <input id="handle-text" type="text" value="" placeholder="Optional @watermark (leave blank to hide)" />
+      </div>
+
+      <div class="section">
+        <div class="section-title">Framing &amp; Camera</div>
+        <label class="toggle-row">
+          <span>9:16 Instagram Reel (1080p)</span>
+          <input id="chk-reel" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Instagram Safe-Zone Guide</span>
+          <input id="chk-safe" type="checkbox" />
+        </label>
+        <label class="toggle-row">
+          <span>Cinematic Camera Push-In</span>
+          <input id="chk-cam" type="checkbox" checked />
+        </label>
+        <div class="slider-row">
+          <div class="slider-label"><span>Final Hold Duration</span><span id="val-hold">3.0s</span></div>
+          <input id="sl-hold" type="range" min="1.5" max="7.0" step="0.5" value="3.0" />
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Share &amp; Copy</div>
+        <div class="grid-2">
+          <button id="copy-ascii-btn" type="button">Copy ASCII</button>
+          <button id="share-preset-btn" type="button">Share Preset</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: STYLE -->
+    <div class="tab-pane" data-pane="style">
+      <div class="section">
+        <div class="section-title">One-Click Looks</div>
+        <div class="chip-row" id="preset-chips">
+          <button class="chip" data-preset="reel2am" type="button">2AM Reel</button>
+          <button class="chip" data-preset="matrix" type="button">Matrix Rain</button>
+          <button class="chip" data-preset="cyberlyrics" type="button">Cyber Lyrics</button>
+          <button class="chip" data-preset="goldfilm" type="button">Gold Film</button>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Portrait Reveal Animation</div>
+        <select id="reveal-style">
+          <option value="converge">Pieces Converging (Signature)</option>
+          <option value="rain">Matrix Rain Drop</option>
+          <option value="shockwave">Radial Shockwave</option>
+          <option value="vortex">Vortex Swirl</option>
+        </select>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Glyph / Lyrics Mode</div>
+        <select id="glyph-mode">
+          <option value="ascii">Standard ASCII (High Detail)</option>
+          <option value="lyrics">Custom Lyrics / Text</option>
+          <option value="code">Source Code Matrix</option>
+          <option value="binary">Binary (01)</option>
+        </select>
+        <textarea id="custom-text" placeholder="Type song lyrics, a name, or any phrase...">Dilruba Dilnasheen </textarea>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Color Palette (Keys 1–5)</div>
+        <div class="chip-row" id="palette-chips">
+          <button class="chip active" data-palette="true" type="button">1 True</button>
+          <button class="chip" data-palette="matrix" type="button">2 Matrix</button>
+          <button class="chip" data-palette="cyber" type="button">3 Cyber</button>
+          <button class="chip" data-palette="gold" type="button">4 Gold</button>
+          <button class="chip" data-palette="noir" type="button">5 Noir</button>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Fine Tuning</div>
+        <div class="slider-row">
+          <div class="slider-label"><span>Detail (Cell Size)</span><span id="val-cell">3px</span></div>
+          <input id="sl-cell" type="range" min="2" max="8" step="1" value="3" />
+        </div>
+        <div class="slider-row">
+          <div class="slider-label"><span>Cutout Edge</span><span id="val-cutout">45%</span></div>
+          <input id="sl-cutout" type="range" min="15" max="85" step="5" value="45" />
+        </div>
+        <div class="slider-row">
+          <div class="slider-label"><span>Assembly Speed</span><span id="val-speed">1.75s</span></div>
+          <input id="sl-speed" type="range" min="0.7" max="3.2" step="0.15" value="1.75" />
+        </div>
+        <div class="slider-row">
+          <div class="slider-label"><span>Hair Breeze</span><span id="val-breeze">1.0x</span></div>
+          <input id="sl-breeze" type="range" min="0" max="2.2" step="0.1" value="1.0" />
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Visual Polish</div>
+        <label class="toggle-row">
+          <span>AI Background Removal (B)</span>
+          <input id="chk-bg" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Color Depth Fill (C)</span>
+          <input id="chk-fill" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Background Dot Grid (G)</span>
+          <input id="chk-dots" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Ambient Sparks</span>
+          <input id="chk-sparks" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
+          <span>CRT Scanlines &amp; Vignette</span>
+          <input id="chk-crt" type="checkbox" />
+        </label>
+        <label class="toggle-row">
+          <span>Subtle 3D Parallax</span>
+          <input id="chk-parallax" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Mouse / Touch Ripple</span>
+          <input id="chk-ripple" type="checkbox" checked />
+        </label>
+      </div>
+    </div>
+
+    <!-- TAB 3: MEDIA (Photos, Audio, Webcam) -->
+    <div class="tab-pane" data-pane="media">
+      <div class="section">
+        <div class="section-title">Photos &amp; Multi-Morph</div>
+        <div class="grid-2">
+          <button id="add-photo-btn" class="primary" type="button">+ Add Photo(s)</button>
+          <button id="replay-btn" type="button">Replay Portrait</button>
+        </div>
+        <div id="photo-queue"></div>
+        <div class="grid-2">
+          <button id="prev-photo-btn" type="button">&larr; Prev (P)</button>
+          <button id="next-photo-btn" type="button">Morph Next (N)</button>
+        </div>
+        <label class="toggle-row">
+          <span>Auto-Morph Loop (4.5s)</span>
+          <input id="auto-morph-chk" type="checkbox" />
+        </label>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Music &amp; Beat Sync</div>
+        <div class="grid-2">
+          <button id="audio-upload-btn" class="primary" type="button">+ Load Audio</button>
+          <button id="audio-play-btn" type="button" disabled>Play / Pause</button>
+        </div>
+        <div id="audio-name" class="hint">No track loaded (MP3, WAV, M4A). Audio is baked directly into exported Reels.</div>
+        <div class="slider-row">
+          <div class="slider-label"><span>Audio Start Point</span><span id="val-audio-start">0.0s</span></div>
+          <input id="sl-audio-start" type="range" min="0" max="60" step="0.5" value="0" disabled />
+        </div>
+        <label class="toggle-row">
+          <span>Beat-Reactive Pulse</span>
+          <input id="chk-beat-pulse" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Auto-Morph on Beat Drop</span>
+          <input id="chk-beat-morph" type="checkbox" />
+        </label>
+        <button id="audio-clear-btn" type="button" class="hidden">Remove Audio Track</button>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Live Camera Mirror</div>
+        <button id="webcam-btn" type="button">Start Live Webcam ASCII</button>
+        <label class="toggle-row">
+          <span>Webcam AI Background Cutout</span>
+          <input id="chk-webcam-bg" type="checkbox" checked />
+        </label>
+        <div class="hint">
+          Turns your camera into a real-time colored ASCII mirror. Record works with webcam too.
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <div id="toast"></div>
+  <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/*" multiple />
+  <input id="audio-input" type="file" accept="audio/*" />
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/selfie_segmentation.js" crossorigin="anonymous"></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
