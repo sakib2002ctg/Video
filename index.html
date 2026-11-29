@@ -1,0 +1,893 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Animated ASCII Portrait (AI Background Removal)</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #08080c;
+      overflow: hidden;
+      font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    #controls {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      z-index: 10;
+    }
+
+    #controls.hidden {
+      display: none;
+    }
+
+    .btn-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    button {
+      padding: 13px 20px;
+      background: rgba(255, 255, 255, 0.09);
+      color: #f4f4f5;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 8px;
+      font-family: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.2s, border-color 0.2s;
+    }
+
+    button:hover {
+      background: rgba(255, 255, 255, 0.16);
+      border-color: rgba(255, 255, 255, 0.45);
+    }
+
+    #status {
+      color: #a1a1aa;
+      font-size: 12px;
+      text-align: center;
+      max-width: 460px;
+      line-height: 1.55;
+    }
+
+    #toast {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 8px 16px;
+      background: rgba(15, 15, 22, 0.88);
+      color: #e4e4e7;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 999px;
+      font-size: 12px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.25s;
+      z-index: 20;
+    }
+
+    #toast.visible {
+      opacity: 1;
+    }
+
+    #file-input {
+      position: fixed;
+      left: -9999px;
+      top: -9999px;
+      opacity: 0;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="ascii-canvas"></canvas>
+
+  <div id="controls">
+    <div class="btn-row">
+      <button id="upload-btn" type="button">Upload Portrait (U)</button>
+      <button id="demo-btn" type="button">Try Demo Portrait</button>
+    </div>
+    <div id="status">
+      Drop or paste (Ctrl+V) any JPG/PNG &bull; AI background removal runs automatically<br />
+      R = Replay &bull; + / - = Detail &bull; B = Toggle BG Removal &bull; [ / ] = Edge Cutout &bull; G = Dots
+    </div>
+  </div>
+
+  <div id="toast"></div>
+  <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/*" />
+
+  <!-- Local in-browser AI portrait segmentation -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/selfie_segmentation.js" crossorigin="anonymous"></script>
+
+  <script>
+    const ASCII_RAMP = " .,:;-~=+*i!l1tfjrxnuvczoahkbdpqwmZO0QLCJUXY#%&8BWM@";
+    const ASSEMBLY_DURATION = 1.75;
+
+    let cellSize = 3; // Ultra-fine default (press + for 2px, - for larger)
+    let colorDepthFill = true; // Subtle per-cell color glow behind glyphs (toggle: C)
+    let removeBg = true; // AI portrait background removal (toggle: B)
+    let showDotGrid = true; // Background terminal dots (toggle: G)
+    let bgThreshold = 0.45; // Cutout edge tightness (adjust live: [ or ])
+
+    let staticCells = [];
+    let hairCells = [];
+    let staticBaked = false;
+    let currentSource = null; // { el, w, h, maskCanvas, isPreTransparent }
+    let startTime = performance.now();
+
+    let selfieSeg = null;
+    let segResolver = null;
+    let toastTimer = null;
+
+    const canvas = document.getElementById("ascii-canvas");
+    const ctx = canvas.getContext("2d");
+
+    const bgCanvas = document.createElement("canvas");
+    const bgCtx = bgCanvas.getContext("2d");
+
+    const staticCanvas = document.createElement("canvas");
+    const staticCtx = staticCanvas.getContext("2d");
+
+    const controls = document.getElementById("controls");
+    const uploadBtn = document.getElementById("upload-btn");
+    const demoBtn = document.getElementById("demo-btn");
+    const fileInput = document.getElementById("file-input");
+    const statusEl = document.getElementById("status");
+    const toastEl = document.getElementById("toast");
+
+    function showToast(msg, keepOpen = false) {
+      clearTimeout(toastTimer);
+      toastEl.textContent = msg;
+      toastEl.classList.add("visible");
+      if (!keepOpen) {
+        toastTimer = setTimeout(() => toastEl.classList.remove("visible"), 1600);
+      }
+    }
+
+    function hideToast() {
+      clearTimeout(toastTimer);
+      toastEl.classList.remove("visible");
+    }
+
+    function easeOutQuart(t) {
+      return 1 - Math.pow(1 - t, 4);
+    }
+
+    function hash01(n) {
+      const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+      return x - Math.floor(x);
+    }
+
+    // Check if an uploaded PNG already has a transparent background
+    function hasExistingTransparency(source, w, h) {
+      const sample = document.createElement("canvas");
+      sample.width = 64;
+      sample.height = 64;
+      const sCtx = sample.getContext("2d");
+      sCtx.drawImage(source, 0, 0, 64, 64);
+      const data = sCtx.getImageData(0, 0, 64, 64).data;
+
+      let transparent = 0;
+      const total = 64 * 64;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] < 40) transparent++;
+      }
+      return transparent > total * 0.08;
+    }
+
+    // Initialize MediaPipe Selfie Segmentation lazily on first photo upload
+    function initSegmenter() {
+      if (selfieSeg) return selfieSeg;
+      if (typeof SelfieSegmentation === "undefined") return null;
+
+      selfieSeg = new SelfieSegmentation({
+        locateFile: (file) =>
+          `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${file}`,
+      });
+      selfieSeg.setOptions({ modelSelection: 0 }); // 0 = high-res general portrait model
+      selfieSeg.onResults((results) => {
+        if (!segResolver) return;
+        const resolve = segResolver;
+        segResolver = null;
+
+        const mCanvas = document.createElement("canvas");
+        mCanvas.width = results.segmentationMask.width;
+        mCanvas.height = results.segmentationMask.height;
+        const mCtx = mCanvas.getContext("2d");
+        mCtx.clearRect(0, 0, mCanvas.width, mCanvas.height);
+        mCtx.drawImage(results.segmentationMask, 0, 0, mCanvas.width, mCanvas.height);
+        mCtx.globalCompositeOperation = "source-in";
+        mCtx.fillStyle = "#ffffff";
+        mCtx.fillRect(0, 0, mCanvas.width, mCanvas.height);
+        mCtx.globalCompositeOperation = "source-over";
+
+        resolve(mCanvas);
+      });
+
+      return selfieSeg;
+    }
+
+    // Run AI portrait segmentation on a downscaled copy so large phone photos process quickly
+    async function computeAiMask(source, w, h) {
+      const seg = initSegmenter();
+      if (!seg) return null;
+
+      const maxDim = 720;
+      const scale = Math.min(1, maxDim / Math.max(w, h));
+      const sw = Math.max(64, Math.round(w * scale));
+      const sh = Math.max(64, Math.round(h * scale));
+
+      const inputCanvas = document.createElement("canvas");
+      inputCanvas.width = sw;
+      inputCanvas.height = sh;
+      const iCtx = inputCanvas.getContext("2d");
+      iCtx.drawImage(source, 0, 0, sw, sh);
+
+      return new Promise((resolve) => {
+        const timeout = setTimeout(() => {
+          segResolver = null;
+          resolve(null);
+        }, 15000);
+
+        segResolver = (maskCanvas) => {
+          clearTimeout(timeout);
+          resolve(maskCanvas);
+        };
+
+        seg.send({ image: inputCanvas }).catch(() => {
+          clearTimeout(timeout);
+          segResolver = null;
+          resolve(null);
+        });
+      });
+    }
+
+    // Offline fallback flood-fill if AI model cannot load
+    function detectFallbackBackgroundMask(data, cols, rows) {
+      const total = cols * rows;
+      const visited = new Uint8Array(total);
+      const isBg = new Uint8Array(total);
+      const queue = [];
+
+      const corners = [
+        0,
+        cols - 1,
+        (rows - 1) * cols,
+        rows * cols - 1,
+      ].map((idx) => [data[idx * 4], data[idx * 4 + 1], data[idx * 4 + 2]]);
+
+      const isSimilarToCorner = (idx) => {
+        const p = idx * 4;
+        if (data[p + 3] < 40) return true;
+        for (let k = 0; k < corners.length; k++) {
+          const dr = Math.abs(data[p] - corners[k][0]);
+          const dg = Math.abs(data[p + 1] - corners[k][1]);
+          const db = Math.abs(data[p + 2] - corners[k][2]);
+          if (dr + dg + db < 48) return true;
+        }
+        return false;
+      };
+
+      for (let x = 0; x < cols; x++) queue.push(x, (rows - 1) * cols + x);
+      for (let y = 0; y < rows; y++) queue.push(y * cols, y * cols + (cols - 1));
+
+      let head = 0;
+      let maskedCount = 0;
+      while (head < queue.length) {
+        const idx = queue[head++];
+        if (visited[idx]) continue;
+        visited[idx] = 1;
+
+        if (!isSimilarToCorner(idx)) continue;
+        isBg[idx] = 1;
+        maskedCount++;
+
+        const x = idx % cols;
+        const y = (idx / cols) | 0;
+        if (x > 0) queue.push(idx - 1);
+        if (x < cols - 1) queue.push(idx + 1);
+        if (y > 0) queue.push(idx - cols);
+        if (y < rows - 1) queue.push(idx + cols);
+      }
+
+      if (maskedCount > total * 0.85) return new Uint8Array(total);
+      return isBg;
+    }
+
+    function getGlyphFont() {
+      const fontSize = Math.max(4, Math.round(cellSize * 1.48));
+      return `700 ${fontSize}px "JetBrains Mono", "Fira Code", Consolas, monospace`;
+    }
+
+    function rebuildBackgroundGrid() {
+      const dpr = window.devicePixelRatio || 1;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+
+      bgCanvas.width = w * dpr;
+      bgCanvas.height = h * dpr;
+      bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      staticCanvas.width = w * dpr;
+      staticCanvas.height = h * dpr;
+      staticCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      staticBaked = false;
+
+      bgCtx.fillStyle = "#08080c";
+      bgCtx.fillRect(0, 0, w, h);
+
+      if (!showDotGrid) return;
+
+      const dotStep = Math.max(6, cellSize * 2);
+      bgCtx.font = `600 ${dotStep}px "JetBrains Mono", "Fira Code", Consolas, monospace`;
+      bgCtx.textAlign = "center";
+      bgCtx.textBaseline = "middle";
+      bgCtx.fillStyle = "rgba(255, 255, 255, 0.10)";
+
+      const cols = Math.floor(w / dotStep);
+      const rows = Math.floor(h / dotStep);
+      for (let r = 0; r < rows; r++) {
+        const py = r * dotStep + dotStep / 2;
+        for (let c = 0; c < cols; c++) {
+          bgCtx.fillText(".", c * dotStep + dotStep / 2, py);
+        }
+      }
+    }
+
+    function bakeStaticLayer() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+
+      staticCtx.drawImage(bgCanvas, 0, 0, w, h);
+      staticCtx.font = getGlyphFont();
+      staticCtx.textAlign = "center";
+      staticCtx.textBaseline = "middle";
+
+      const half = cellSize / 2;
+      for (let i = 0; i < staticCells.length; i++) {
+        const cell = staticCells[i];
+        staticCtx.globalAlpha = cell.edgeAlpha;
+        if (colorDepthFill) {
+          staticCtx.fillStyle = cell.tint;
+          staticCtx.fillRect(cell.homeX - half, cell.homeY - half, cellSize, cellSize);
+        }
+        staticCtx.fillStyle = cell.color;
+        staticCtx.fillText(cell.char, cell.homeX, cell.homeY);
+      }
+
+      staticCtx.globalAlpha = 1;
+      staticBaked = true;
+    }
+
+    function buildCellsFromSource(srcObj, preserveTime = false) {
+      const { el: source, w: srcW, h: srcH, maskCanvas, isPreTransparent } = srcObj;
+
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const totalCols = Math.floor(vw / cellSize);
+      const totalRows = Math.floor(vh / cellSize);
+
+      const maxH = Math.max(40, Math.floor(totalRows * 0.92));
+      const maxW = Math.max(40, Math.floor(totalCols * 0.86));
+      const aspect = srcW / srcH;
+
+      let drawCols = maxW;
+      let drawRows = Math.round(drawCols / aspect);
+      if (drawRows > maxH) {
+        drawRows = maxH;
+        drawCols = Math.round(drawRows * aspect);
+      }
+
+      const startCol = Math.floor((totalCols - drawCols) / 2);
+      const startRow = Math.floor((totalRows - drawRows) / 2);
+
+      const offscreen = document.createElement("canvas");
+      offscreen.width = drawCols;
+      offscreen.height = drawRows;
+      const offCtx = offscreen.getContext("2d");
+      offCtx.imageSmoothingEnabled = true;
+      offCtx.imageSmoothingQuality = "high";
+      offCtx.drawImage(source, 0, 0, drawCols, drawRows);
+
+      const { data } = offCtx.getImageData(0, 0, drawCols, drawRows);
+
+      // Build foreground alpha array (0 = background, 0..1 = subject with feathered edge)
+      const total = drawCols * drawRows;
+      const fgAlpha = new Float32Array(total);
+
+      if (!removeBg) {
+        for (let i = 0; i < total; i++) {
+          fgAlpha[i] = data[i * 4 + 3] >= 40 ? 1 : 0;
+        }
+      } else if (maskCanvas) {
+        const mOff = document.createElement("canvas");
+        mOff.width = drawCols;
+        mOff.height = drawRows;
+        const mCtx = mOff.getContext("2d");
+        mCtx.imageSmoothingEnabled = true;
+        mCtx.imageSmoothingQuality = "high";
+        mCtx.drawImage(maskCanvas, 0, 0, drawCols, drawRows);
+        const mData = mCtx.getImageData(0, 0, drawCols, drawRows).data;
+
+        let kept = 0;
+        for (let i = 0; i < total; i++) {
+          const imgA = data[i * 4 + 3] / 255;
+          const aiA = mData[i * 4 + 3] / 255;
+          const combined = Math.min(imgA, aiA);
+          if (combined >= bgThreshold) {
+            // Smooth feathered edge across hair & shoulder boundaries
+            fgAlpha[i] = Math.min(1, (combined - bgThreshold) / 0.22 + 0.35);
+            kept++;
+          } else {
+            fgAlpha[i] = 0;
+          }
+        }
+
+        // Safety fallback if AI found no person in an abstract/non-human image
+        if (kept < total * 0.02) {
+          const fb = detectFallbackBackgroundMask(data, drawCols, drawRows);
+          for (let i = 0; i < total; i++) fgAlpha[i] = fb[i] ? 0 : 1;
+        }
+      } else if (isPreTransparent) {
+        for (let i = 0; i < total; i++) {
+          const a = data[i * 4 + 3] / 255;
+          fgAlpha[i] = a >= 0.2 ? Math.min(1, a) : 0;
+        }
+      } else {
+        const fb = detectFallbackBackgroundMask(data, drawCols, drawRows);
+        for (let i = 0; i < total; i++) fgAlpha[i] = fb[i] ? 0 : 1;
+      }
+
+      // Compute subject bounding box & auto-contrast luminance range
+      const lumMap = new Float32Array(total);
+      const fgLums = [];
+      let minC = drawCols, maxC = 0, minR = drawRows, maxR = 0;
+
+      for (let r = 0; r < drawRows; r++) {
+        for (let c = 0; c < drawCols; c++) {
+          const i = r * drawCols + c;
+          const p = i * 4;
+          const lum = (0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]) / 255;
+          lumMap[i] = lum;
+          if (fgAlpha[i] > 0) {
+            fgLums.push(lum);
+            if (c < minC) minC = c;
+            if (c > maxC) maxC = c;
+            if (r < minR) minR = r;
+            if (r > maxR) maxR = r;
+          }
+        }
+      }
+
+      fgLums.sort((a, b) => a - b);
+      const lowLum = fgLums.length ? fgLums[Math.floor(fgLums.length * 0.015)] : 0;
+      const highLum = fgLums.length ? fgLums[Math.floor(fgLums.length * 0.985)] : 1;
+      const lumSpan = Math.max(0.14, highLum - lowLum);
+
+      // Center radial animation & hair mask on the detected subject (not empty borders)
+      const subjW = Math.max(10, maxC - minC);
+      const subjH = Math.max(10, maxR - minR);
+      const centerX = minC + subjW * 0.5;
+      const centerY = minR + subjH * 0.42;
+      const maxDist = Math.hypot(subjW * 0.55, subjH * 0.58) || 1;
+      const crownRow = minR + subjH * 0.10;
+
+      // Auto-recenter the cut-out subject nicely in the viewport
+      const subjCenterCol = startCol + centerX;
+      const colShift = Math.round(totalCols / 2 - subjCenterCol);
+
+      const nextStatic = [];
+      const nextHair = [];
+      let seed = 1;
+
+      for (let r = 0; r < drawRows; r++) {
+        for (let c = 0; c < drawCols; c++) {
+          const idx = r * drawCols + c;
+          const edgeAlpha = fgAlpha[idx];
+          if (edgeAlpha <= 0) continue;
+
+          const p = idx * 4;
+          let rawR = data[p];
+          let rawG = data[p + 1];
+          let rawB = data[p + 2];
+
+          let normLum = (lumMap[idx] - lowLum) / lumSpan;
+
+          // 3x3 unsharp mask on luminance & RGB for crisp eyes, brows, and lips
+          if (r > 0 && r < drawRows - 1 && c > 0 && c < drawCols - 1) {
+            const top = idx - drawCols;
+            const bot = idx + drawCols;
+            const blurLum =
+              (lumMap[idx] * 4 +
+                (lumMap[idx - 1] + lumMap[idx + 1] + lumMap[top] + lumMap[bot]) * 2 +
+                lumMap[top - 1] + lumMap[top + 1] + lumMap[bot - 1] + lumMap[bot + 1]) /
+              16;
+
+            normLum += ((lumMap[idx] - blurLum) / lumSpan) * 0.95;
+
+            const avgR = (data[(idx - 1) * 4] + data[(idx + 1) * 4] + data[top * 4] + data[bot * 4]) * 0.25;
+            const avgG = (data[(idx - 1) * 4 + 1] + data[(idx + 1) * 4 + 1] + data[top * 4 + 1] + data[bot * 4 + 1]) * 0.25;
+            const avgB = (data[(idx - 1) * 4 + 2] + data[(idx + 1) * 4 + 2] + data[top * 4 + 2] + data[bot * 4 + 2]) * 0.25;
+
+            rawR = Math.min(255, Math.max(0, rawR + (rawR - avgR) * 0.55));
+            rawG = Math.min(255, Math.max(0, rawG + (rawG - avgG) * 0.55));
+            rawB = Math.min(255, Math.max(0, rawB + (rawB - avgB) * 0.55));
+          }
+
+          normLum = Math.min(1, Math.max(0, normLum));
+          const liftedLum = Math.pow(normLum, 0.86);
+          const charIdx = Math.min(
+            ASCII_RAMP.length - 1,
+            Math.max(1, Math.floor(liftedLum * (ASCII_RAMP.length - 1)))
+          );
+
+          const cr = Math.min(255, Math.round(Math.pow(rawR / 255, 0.84) * 255 + 10));
+          const cg = Math.min(255, Math.round(Math.pow(rawG / 255, 0.84) * 255 + 8));
+          const cb = Math.min(255, Math.round(Math.pow(rawB / 255, 0.84) * 255 + 10));
+
+          const nx = (c - centerX) / (subjW * 0.30);
+          const ny = (r - centerY) / (subjH * 0.32);
+          const faceOval = nx * nx + ny * ny;
+
+          const isHair = lumMap[idx] < 0.42 && faceOval > 1.04 && r < minR + subjH * 0.80;
+          const rootPin = Math.pow(Math.max(0, (r - crownRow) / Math.max(1, subjH * 0.72)), 1.35);
+          const edgeExposure = Math.min(1, Math.max(0, (faceOval - 1.04) * 0.9));
+          const hairWeight = isHair ? rootPin * edgeExposure : 0;
+
+          const strandId = Math.floor(c / 3);
+          const strandPhase = Math.sin(strandId * 1.7) * Math.PI;
+
+          const dx = c - centerX;
+          const dy = r - centerY;
+          const distNorm = Math.min(1.2, Math.hypot(dx, dy) / maxDist);
+          const radialAngle = Math.atan2(dy, dx);
+
+          const r1 = hash01(seed++);
+          const r2 = hash01(seed++);
+          const r3 = hash01(seed++);
+
+          const spreadDist = (26 + r1 * 56) * (0.45 + distNorm * 0.85);
+          const angleJitter = (r2 - 0.5) * 1.5;
+
+          const cellObj = {
+            homeX: (startCol + colShift + c) * cellSize + cellSize / 2,
+            homeY: (startRow + r) * cellSize + cellSize / 2,
+            offsetX: Math.cos(radialAngle + angleJitter) * spreadDist,
+            offsetY: Math.sin(radialAngle + angleJitter) * spreadDist,
+            row: r,
+            char: ASCII_RAMP[charIdx],
+            color: `rgb(${cr},${cg},${cb})`,
+            tint: `rgba(${cr},${cg},${cb},0.24)`,
+            edgeAlpha,
+            distNorm,
+            timingJitter: (r3 - 0.5) * 0.14,
+            hairWeight,
+            strandPhase,
+          };
+
+          if (hairWeight > 0) {
+            nextHair.push(cellObj);
+          } else {
+            nextStatic.push(cellObj);
+          }
+        }
+      }
+
+      staticCells = nextStatic;
+      hairCells = nextHair;
+      staticBaked = false;
+      controls.classList.add("hidden");
+      if (!preserveTime) {
+        startTime = performance.now();
+      }
+    }
+
+    async function loadImageFile(file) {
+      if (!file) return;
+      controls.classList.add("hidden");
+      showToast("Removing background...", true);
+
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+
+      img.onload = async () => {
+        const preTransparent = hasExistingTransparency(img, img.width, img.height);
+        let maskCanvas = null;
+
+        if (!preTransparent) {
+          maskCanvas = await computeAiMask(img, img.width, img.height);
+        }
+
+        hideToast();
+        currentSource = {
+          el: img,
+          w: img.width,
+          h: img.height,
+          maskCanvas,
+          isPreTransparent: preTransparent,
+        };
+        buildCellsFromSource(currentSource, false);
+        URL.revokeObjectURL(url);
+      };
+
+      img.onerror = () => {
+        hideToast();
+        controls.classList.remove("hidden");
+        statusEl.textContent = "Unsupported image format (try JPG or PNG).";
+        URL.revokeObjectURL(url);
+      };
+
+      img.src = url;
+    }
+
+    function loadDemoPortrait() {
+      const c = document.createElement("canvas");
+      c.width = 480;
+      c.height = 600;
+      const g = c.getContext("2d");
+
+      g.fillStyle = "#1f2937";
+      g.beginPath();
+      g.ellipse(240, 276, 148, 192, 0, 0, Math.PI * 2);
+      g.fill();
+
+      g.fillStyle = "#3b82f6";
+      g.beginPath();
+      g.ellipse(240, 570, 184, 130, 0, Math.PI, Math.PI * 2);
+      g.fill();
+
+      g.fillStyle = "#d99b78";
+      g.fillRect(204, 370, 72, 90);
+
+      const faceGrad = g.createRadialGradient(224, 256, 24, 240, 276, 124);
+      faceGrad.addColorStop(0, "#fbd3b6");
+      faceGrad.addColorStop(1, "#c98560");
+      g.fillStyle = faceGrad;
+      g.beginPath();
+      g.ellipse(240, 276, 96, 124, 0, 0, Math.PI * 2);
+      g.fill();
+
+      g.fillStyle = "#111827";
+      g.fillRect(184, 236, 40, 8);
+      g.fillRect(256, 236, 40, 8);
+      g.beginPath();
+      g.arc(204, 260, 10, 0, Math.PI * 2);
+      g.arc(276, 260, 10, 0, Math.PI * 2);
+      g.fill();
+
+      g.strokeStyle = "#9a5b3c";
+      g.lineWidth = 6;
+      g.beginPath();
+      g.moveTo(240, 260);
+      g.lineTo(232, 304);
+      g.lineTo(248, 304);
+      g.stroke();
+
+      g.fillStyle = "#b95c5c";
+      g.beginPath();
+      g.ellipse(240, 336, 28, 10, 0, 0, Math.PI * 2);
+      g.fill();
+
+      g.fillStyle = "#18202c";
+      g.beginPath();
+      g.arc(240, 224, 108, Math.PI, Math.PI * 2);
+      g.fill();
+      g.fillRect(124, 220, 36, 230);
+      g.fillRect(320, 220, 36, 230);
+
+      currentSource = {
+        el: c,
+        w: c.width,
+        h: c.height,
+        maskCanvas: null,
+        isPreTransparent: true,
+      };
+      buildCellsFromSource(currentSource, false);
+    }
+
+    function resizeCanvas() {
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = window.innerWidth * dpr;
+      canvas.height = window.innerHeight * dpr;
+      canvas.style.width = `${window.innerWidth}px`;
+      canvas.style.height = `${window.innerHeight}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      rebuildBackgroundGrid();
+      if (currentSource) {
+        buildCellsFromSource(currentSource, true);
+      }
+    }
+
+    function drawAssemblingList(list, elapsed, maxSway) {
+      const half = cellSize / 2;
+      for (let i = 0; i < list.length; i++) {
+        const cell = list[i];
+
+        const delay = Math.max(0, cell.distNorm * (ASSEMBLY_DURATION * 0.48) + cell.timingJitter);
+        const rawT = (elapsed - delay) / (ASSEMBLY_DURATION * 0.56);
+        if (rawT <= 0) continue;
+
+        const t = Math.min(1, rawT);
+        const eased = easeOutQuart(t);
+        const remaining = 1 - eased;
+
+        let x = cell.homeX + cell.offsetX * remaining;
+        let y = cell.homeY + cell.offsetY * remaining;
+
+        if (cell.hairWeight > 0) {
+          const breeze = Math.sin(cell.row * 0.045 - elapsed * 2.1 + cell.strandPhase);
+          x += breeze * maxSway * cell.hairWeight * eased;
+        }
+
+        ctx.globalAlpha = Math.min(1, t * 1.35) * cell.edgeAlpha;
+        if (colorDepthFill && t > 0.72) {
+          ctx.fillStyle = cell.tint;
+          ctx.fillRect(x - half, y - half, cellSize, cellSize);
+        }
+        ctx.fillStyle = cell.color;
+        ctx.fillText(cell.char, x, y);
+      }
+    }
+
+    function render(now) {
+      const elapsed = (now - startTime) / 1000;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const maxSway = cellSize * 0.55;
+      const isSettled = elapsed >= ASSEMBLY_DURATION + 0.22;
+
+      if (!currentSource) {
+        ctx.drawImage(bgCanvas, 0, 0, w, h);
+        requestAnimationFrame(render);
+        return;
+      }
+
+      if (!isSettled) {
+        ctx.drawImage(bgCanvas, 0, 0, w, h);
+        ctx.font = getGlyphFont();
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+
+        drawAssemblingList(staticCells, elapsed, maxSway);
+        drawAssemblingList(hairCells, elapsed, maxSway);
+        ctx.globalAlpha = 1;
+      } else {
+        if (!staticBaked) bakeStaticLayer();
+        ctx.drawImage(staticCanvas, 0, 0, w, h);
+
+        if (hairCells.length > 0) {
+          ctx.font = getGlyphFont();
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          const half = cellSize / 2;
+
+          for (let i = 0; i < hairCells.length; i++) {
+            const cell = hairCells[i];
+            const breeze = Math.sin(cell.row * 0.045 - elapsed * 2.1 + cell.strandPhase);
+            const x = cell.homeX + breeze * maxSway * cell.hairWeight;
+            const y = cell.homeY;
+
+            ctx.globalAlpha = cell.edgeAlpha;
+            if (colorDepthFill) {
+              ctx.fillStyle = cell.tint;
+              ctx.fillRect(x - half, y - half, cellSize, cellSize);
+            }
+            ctx.fillStyle = cell.color;
+            ctx.fillText(cell.char, x, y);
+          }
+          ctx.globalAlpha = 1;
+        }
+      }
+
+      requestAnimationFrame(render);
+    }
+
+    uploadBtn.addEventListener("click", () => fileInput.click());
+    demoBtn.addEventListener("click", loadDemoPortrait);
+
+    fileInput.addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      loadImageFile(file);
+      e.target.value = "";
+    });
+
+    window.addEventListener("dragover", (e) => e.preventDefault());
+    window.addEventListener("drop", (e) => {
+      e.preventDefault();
+      const file = e.dataTransfer && e.dataTransfer.files[0];
+      loadImageFile(file);
+    });
+
+    window.addEventListener("paste", (e) => {
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type.startsWith("image/")) {
+          loadImageFile(item.getAsFile());
+          break;
+        }
+      }
+    });
+
+    window.addEventListener("keydown", (e) => {
+      const key = e.key.toLowerCase();
+      if (key === "r" || e.code === "Space") {
+        e.preventDefault();
+        staticBaked = false;
+        startTime = performance.now();
+      }
+      if (key === "u") fileInput.click();
+
+      if (key === "b") {
+        removeBg = !removeBg;
+        showToast(removeBg ? "Background removal: ON" : "Background removal: OFF");
+        if (currentSource) buildCellsFromSource(currentSource, true);
+      }
+
+      if (key === "[") {
+        bgThreshold = Math.max(0.15, +(bgThreshold - 0.08).toFixed(2));
+        showToast(`Cutout edge: softer (${Math.round(bgThreshold * 100)}%)`);
+        if (currentSource) buildCellsFromSource(currentSource, true);
+      }
+
+      if (key === "]") {
+        bgThreshold = Math.min(0.88, +(bgThreshold + 0.08).toFixed(2));
+        showToast(`Cutout edge: tighter (${Math.round(bgThreshold * 100)}%)`);
+        if (currentSource) buildCellsFromSource(currentSource, true);
+      }
+
+      if (key === "g") {
+        showDotGrid = !showDotGrid;
+        rebuildBackgroundGrid();
+        showToast(showDotGrid ? "Background dot grid: ON" : "Background dot grid: OFF");
+      }
+
+      if (key === "c") {
+        colorDepthFill = !colorDepthFill;
+        staticBaked = false;
+      }
+
+      if ((key === "+" || key === "=") && cellSize > 2) {
+        cellSize -= 1;
+        rebuildBackgroundGrid();
+        if (currentSource) buildCellsFromSource(currentSource, true);
+      }
+
+      if ((key === "-" || key === "_") && cellSize < 10) {
+        cellSize += 1;
+        rebuildBackgroundGrid();
+        if (currentSource) buildCellsFromSource(currentSource, true);
+      }
+    });
+
+    window.addEventListener("resize", resizeCanvas);
+
+    resizeCanvas();
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
